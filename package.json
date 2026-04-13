@@ -1,0 +1,13 @@
+{
+  "name": "backstop-dashboard",
+  "version": "1.0.0",
+  "description": "Visual QA Dashboard for BackstopJS",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}

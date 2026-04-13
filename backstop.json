@@ -1,0 +1,39 @@
+{
+  "id": "pinnacol_visual_qa",
+  "viewports": [
+    { "label": "Desktop", "width": 1920, "height": 1080 },
+    { "label": "Tablet", "width": 1024, "height": 768 },
+    { "label": "Mobile", "width": 375, "height": 812 }
+  ],
+  "onBeforeScript": "puppet/onBefore.js",
+  "onReadyScript": "puppet/onReady.js",
+  "scenarios": [
+    { "label": "Home Page", "url": "https://pinnacol.com", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "Member Page", "url": "https://pinnacol.com/member", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "Industries Page", "url": "https://pinnacol.com/industries", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "Workers Comp", "url": "https://pinnacol.com/workers-compensation", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "Services Hub", "url": "https://pinnacol.com/services", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "Become Agent", "url": "https://pinnacol.com/become-an-agent", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "About", "url": "https://pinnacol.com/about", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "Force For Good", "url": "https://pinnacol.com/force-for-good", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "CMS: Blog Sample", "url": "https://www.pinnacol.com/blog/business-injured-worker-return-to-work", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "CMS: Service Detail", "url": "https://www.pinnacol.com/services/selectnet", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] },
+    { "label": "CMS: Case Study", "url": "https://www.pinnacol.com/case-study/peace-of-mind-after-a-workplace-injury-kennys-story", "postInteractionWait": 1500, "removeSelectors": [".chat-widget", ".intercom-lightweight-app"], "selectors": ["document"] }
+  ],
+  "paths": {
+    "bitmaps_reference": "backstop_data/bitmaps_reference",
+    "bitmaps_test": "backstop_data/bitmaps_test",
+    "engine_scripts": "backstop_data/engine_scripts",
+    "html_report": "backstop_data/html_report",
+    "ci_report": "backstop_data/ci_report"
+  },
+  "report": ["browser"],
+  "engine": "puppeteer",
+  "engineOptions": {
+    "args": ["--no-sandbox"]
+  },
+  "asyncCaptureLimit": 5,
+  "asyncCompareLimit": 50,
+  "debug": false,
+  "debugWindow": false
+}

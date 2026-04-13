@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# BackstopJS test run artifacts (ephemeral per-run screenshots & diffs)
+backstop_data/bitmaps_test/
+backstop_data/html_report/
+backstop_data/ci_report/
+
+# Reference screenshots are intentionally tracked —
+# they are the baseline and should be committed.
+
+# Misc
+.DS_Store
+Thumbs.db
