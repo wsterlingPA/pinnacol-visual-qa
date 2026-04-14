@@ -9,6 +9,9 @@ backstop_data/ci_report/
 # Reference screenshots are intentionally tracked —
 # they are the baseline and should be committed.
 
+# Environment / secrets
+.env
+
 # Misc
 .DS_Store
 Thumbs.db

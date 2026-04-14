@@ -2,6 +2,17 @@ const express = require('express');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const https = require('https');
+const http = require('http');
+
+// Load .env manually (no extra dependency needed)
+const envPath = path.join(__dirname, '.env');
+if (fs.existsSync(envPath)) {
+  fs.readFileSync(envPath, 'utf8').split('\n').forEach(line => {
+    const [key, ...rest] = line.split('=');
+    if (key && rest.length) process.env[key.trim()] = rest.join('=').trim();
+  });
+}
 
 const app = express();
 const PORT = 3001;
@@ -34,7 +45,6 @@ function getLatestTestDir() {
 function parseReportConfig() {
   if (!fs.existsSync(REPORT_CONFIG)) return null;
   const content = fs.readFileSync(REPORT_CONFIG, 'utf8');
-  // Strip the report(...) wrapper BackstopJS writes
   const jsonStr = content
     .replace(/^\s*report\s*\(/, '')
     .replace(/\)\s*;?\s*$/, '');
@@ -49,6 +59,256 @@ function makeImageUrl(winPath) {
   const testMatch = p.match(/bitmaps_test\/(.+)/);
   if (testMatch) return `/images/test/${testMatch[1]}`;
   return null;
+}
+
+// ── Slack helpers ─────────────────────────────────────────────────────────────
+
+function slackApiPost(method, payload, token, useFormEncoding = false) {
+  return new Promise((resolve, reject) => {
+    const body = useFormEncoding
+      ? new URLSearchParams(payload).toString()
+      : JSON.stringify(payload);
+    const contentType = useFormEncoding
+      ? 'application/x-www-form-urlencoded; charset=utf-8'
+      : 'application/json; charset=utf-8';
+    const req = https.request({
+      hostname: 'slack.com',
+      path: `/api/${method}`,
+      method: 'POST',
+      headers: {
+        'Content-Type': contentType,
+        'Authorization': `Bearer ${token}`,
+        'Content-Length': Buffer.byteLength(body),
+      },
+    }, res => {
+      let data = '';
+      res.on('data', chunk => data += chunk);
+      res.on('end', () => {
+        try { resolve(JSON.parse(data)); }
+        catch (e) { reject(new Error(`Invalid JSON: ${data}`)); }
+      });
+    });
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
+}
+
+function slackUploadFile(uploadUrl, fileBuffer) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(uploadUrl);
+    const lib = url.protocol === 'https:' ? https : http;
+    const req = lib.request({
+      hostname: url.hostname,
+      path: url.pathname + url.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': fileBuffer.length,
+      },
+    }, res => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.write(fileBuffer);
+    req.end();
+  });
+}
+
+async function uploadDiffImages(tests, threadTs) {
+  const token = process.env.SLACK_BOT_TOKEN;
+  const channelId = process.env.SLACK_CHANNEL_ID;
+  if (!token || !channelId) return;
+
+  const failures = tests.filter(t => t.status === 'fail' && t.pair && t.pair.diffImage);
+  if (failures.length === 0) return;
+
+  console.log(`[slack] Uploading ${failures.length} diff image(s)...`);
+
+  const reportDir = path.dirname(REPORT_CONFIG);
+
+  for (const test of failures) {
+    try {
+      const diffPath = path.resolve(reportDir, test.pair.diffImage);
+      if (!fs.existsSync(diffPath)) {
+        console.warn(`[slack] Diff image not found: ${diffPath}`);
+        continue;
+      }
+
+      const fileBuffer = fs.readFileSync(diffPath);
+      const filename   = path.basename(diffPath);
+      const title      = `${test.pair.label} — ${test.pair.viewportLabel}`;
+      const pct        = test.pair.diff ? test.pair.diff.misMatchPercentage : '?';
+
+      // 1. Get upload URL (form-encoded)
+      const urlRes = await slackApiPost('files.getUploadURLExternal', {
+        filename,
+        length: fileBuffer.length,
+      }, token, true);
+
+      if (!urlRes.ok) {
+        console.error(`[slack] getUploadURLExternal failed: ${urlRes.error}`);
+        continue;
+      }
+
+      // 2. Upload binary content
+      await slackUploadFile(urlRes.upload_url, fileBuffer);
+
+      // 3. Complete upload → post as thread reply if we have a ts
+      const completePayload = {
+        files: JSON.stringify([{ id: urlRes.file_id, title }]),
+        channel_id: channelId,
+        initial_comment: `:frame_with_picture: *${title}* — ${pct}% mismatch`,
+      };
+      if (threadTs) completePayload.thread_ts = threadTs;
+
+      const completeRes = await slackApiPost('files.completeUploadExternal', completePayload, token, true);
+
+      if (!completeRes.ok) {
+        console.error(`[slack] completeUploadExternal failed: ${completeRes.error}`);
+      } else {
+        console.log(`[slack] Uploaded diff: ${title}`);
+      }
+    } catch (e) {
+      console.error(`[slack] Error uploading diff for ${test.pair?.label}: ${e.message}`);
+    }
+  }
+}
+
+// ── Slack notification ────────────────────────────────────────────────────────
+
+function postToSlack(payload) {
+  const webhookUrl = process.env.SLACK_WEBHOOK_URL;
+  if (!webhookUrl) {
+    console.log('[slack] No SLACK_WEBHOOK_URL set — skipping notification');
+    return;
+  }
+
+  const body = JSON.stringify(payload);
+  const url = new URL(webhookUrl);
+  const lib = url.protocol === 'https:' ? https : http;
+
+  const req = lib.request({
+    hostname: url.hostname,
+    path: url.pathname,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+  }, res => {
+    console.log(`[slack] Response: ${res.statusCode}`);
+  });
+
+  req.on('error', err => console.error('[slack] Error:', err.message));
+  req.write(body);
+  req.end();
+}
+
+function buildSlackPayload(tests, runTimestamp) {
+  const total = tests.length;
+  const passed = tests.filter(t => t.status === 'pass').length;
+  const failed = tests.filter(t => t.status === 'fail').length;
+  const allPassed = failed === 0;
+
+  // Format timestamp: 20260413-153427 → Apr 13, 2026 at 3:34 PM
+  let dateStr = runTimestamp || 'Unknown';
+  if (runTimestamp && runTimestamp.length >= 13) {
+    const y  = runTimestamp.slice(0, 4);
+    const mo = runTimestamp.slice(4, 6);
+    const d  = runTimestamp.slice(6, 8);
+    const h  = runTimestamp.slice(9, 11);
+    const mi = runTimestamp.slice(11, 13);
+    const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    const hour = parseInt(h, 10);
+    const ampm = hour >= 12 ? 'PM' : 'AM';
+    const h12  = hour % 12 || 12;
+    dateStr = `${months[parseInt(mo,10)-1]} ${parseInt(d,10)}, ${y} at ${h12}:${mi} ${ampm}`;
+  }
+
+  const statusEmoji = allPassed ? ':white_check_mark:' : ':x:';
+  const statusText  = allPassed ? 'All tests passed' : `${failed} test${failed > 1 ? 's' : ''} failed`;
+
+  // Group failures by scenario label
+  const failures = tests.filter(t => t.status === 'fail');
+  const grouped = {};
+  failures.forEach(t => {
+    const lbl = t.pair.label;
+    if (!grouped[lbl]) grouped[lbl] = [];
+    grouped[lbl].push(t);
+  });
+
+  const blocks = [
+    {
+      type: 'header',
+      text: { type: 'plain_text', text: `${statusEmoji}  Pinnacol Visual QA — ${dateStr}`, emoji: true },
+    },
+    {
+      type: 'section',
+      fields: [
+        { type: 'mrkdwn', text: `*Total Tests*\n${total}` },
+        { type: 'mrkdwn', text: `*Passed*\n:large_green_circle: ${passed}` },
+        { type: 'mrkdwn', text: `*Failed*\n${failed > 0 ? `:red_circle: ${failed}` : `:large_green_circle: ${failed}`}` },
+        { type: 'mrkdwn', text: `*Result*\n${statusText}` },
+      ],
+    },
+    { type: 'divider' },
+  ];
+
+  if (failures.length > 0) {
+    // One row per scenario that has failures
+    const failLines = Object.entries(grouped).map(([label, tests]) => {
+      const vpParts = tests.map(t => {
+        const pct = t.pair.diff ? t.pair.diff.misMatchPercentage : '?';
+        return `${t.pair.viewportLabel} *(${pct}%)*`;
+      }).join('  ·  ');
+      return `• *${label}* — ${vpParts}`;
+    }).join('\n');
+
+    blocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: `*Failures*\n${failLines}` },
+    });
+  } else {
+    blocks.push({
+      type: 'section',
+      text: { type: 'mrkdwn', text: ':tada: No visual regressions detected.' },
+    });
+  }
+
+  blocks.push({
+    type: 'context',
+    elements: [{ type: 'mrkdwn', text: '<http://localhost:3001|:desktop_computer: Open Dashboard>  ·  Pinnacol Visual QA  ·  BackstopJS' }],
+  });
+
+  return { blocks };
+}
+
+async function notifySlackAfterTest() {
+  try {
+    const data = parseReportConfig();
+    if (!data) return;
+    const latestDir = getLatestTestDir();
+    const payload = buildSlackPayload(data.tests, latestDir);
+
+    const token     = process.env.SLACK_BOT_TOKEN;
+    const channelId = process.env.SLACK_CHANNEL_ID;
+
+    let threadTs = null;
+    if (token && channelId) {
+      // Use bot token so we get the message ts back for threading
+      const res = await slackApiPost('chat.postMessage', { channel: channelId, ...payload }, token);
+      if (res.ok) {
+        threadTs = res.ts;
+      } else {
+        console.error('[slack] chat.postMessage failed:', res.error);
+      }
+    } else {
+      postToSlack(payload); // fallback to webhook (no threading)
+    }
+
+    await uploadDiffImages(data.tests, threadTs);
+  } catch (e) {
+    console.error('[slack] Failed to build/send notification:', e.message);
+  }
 }
 
 // ── Routes ────────────────────────────────────────────────────────────────────
@@ -105,6 +365,10 @@ app.get('/api/run/:command', (req, res) => {
   proc.on('close', code => {
     send('done', String(code ?? 1));
     res.end();
+    // Post to Slack after every test run
+    if (command === 'test') {
+      setTimeout(notifySlackAfterTest, 1000);
+    }
   });
   proc.on('error', err => {
     send('error', err.message);
@@ -119,7 +383,6 @@ app.get('/api/run/:command', (req, res) => {
 app.post('/api/approve-single', (req, res) => {
   const { fileName } = req.body;
 
-  // Block path traversal
   if (
     !fileName ||
     typeof fileName !== 'string' ||
@@ -145,8 +408,19 @@ app.post('/api/approve-single', (req, res) => {
   res.json({ success: true });
 });
 
+// POST /api/notify-slack  → manually trigger a Slack notification from the dashboard
+app.post('/api/notify-slack', (req, res) => {
+  notifySlackAfterTest();
+  res.json({ success: true });
+});
+
 // ── Start ─────────────────────────────────────────────────────────────────────
 
 app.listen(PORT, () => {
   console.log(`\n  Visual QA Dashboard  →  http://localhost:${PORT}\n`);
+  if (process.env.SLACK_WEBHOOK_URL) {
+    console.log('  Slack notifications  →  enabled\n');
+  } else {
+    console.log('  Slack notifications  →  disabled (no SLACK_WEBHOOK_URL)\n');
+  }
 });
